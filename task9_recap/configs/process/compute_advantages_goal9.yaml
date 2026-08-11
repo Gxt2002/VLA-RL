@@ -1,0 +1,63 @@
+# Goal-9 N=50 advantage inference. The launcher overrides only the staging
+# advantage tag; all protocol-critical fields below are frozen.
+advantage:
+  value_checkpoint: ${oc.env:TASK9_RECAP_VALUE_CHECKPOINT}
+  batch_size: 64
+  flush_interval: 64
+  num_dataloader_workers_per_gpu: 4
+  prefetch_factor: 2
+  # Large temporary parquet chunks stay in the immutable NAS run directory.
+  # TMPDIR is deliberately separate and short for multiprocessing sockets.
+  work_tmpdir: ${oc.env:TASK9_RECAP_ADVANTAGE_WORK_TMPDIR}
+  discount_next_value: true
+  max_samples: null
+
+  # One threshold over value_train + value_val + holdout, not per split/episode.
+  positive_quantile: 0.3
+  tag: goal9_sft_r1
+  returns_tag: goal9_sft_r1
+
+  model:
+    critic_expert_variant: gemma_1m
+    num_bins: 201
+    v_min: -1.0
+    v_max: 0.0
+    tokenizer_path: ${oc.env:TASK9_RECAP_VALUE_TOKENIZER_PATH}
+    siglip_path: ${oc.env:TASK9_RECAP_VALUE_SIGLIP_PATH}
+    gemma3_path: ${oc.env:TASK9_RECAP_VALUE_GEMMA3_PATH}
+
+data:
+  data_root: ${oc.env:TASK9_RECAP_DATA_ROOT}
+  model_type: pi05
+  robot_type: libero
+  return_min: -639.0
+  return_max: 0.0
+  advantage_lookahead_step: 50
+  gamma: 1.0
+
+  # Every entry must remain rollout. type=sft forces every saved label positive.
+  train_data_paths:
+    - dataset_path: ${data.data_root}/value_train
+      robot_type: libero
+      type: rollout
+      weight: 1.0
+    - dataset_path: ${data.data_root}/value_val
+      robot_type: libero
+      type: rollout
+      weight: 1.0
+    - dataset_path: ${data.data_root}/holdout
+      robot_type: libero
+      type: rollout
+      weight: 1.0
+
+distributed:
+  enabled: true
+  backend: nccl
+  timeout: 3600
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false

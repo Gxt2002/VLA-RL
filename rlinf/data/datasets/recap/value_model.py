@@ -20,7 +20,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 import numpy as np
 import openpi.models.model as _openpi_model
@@ -190,6 +190,59 @@ class ReturnNormalizer(DataTransformFn):
         return result
 
 
+def resolve_sample_episode_frames(
+    episode_data_index: Mapping[str, Sequence[Any]],
+    sample_episode_frames: Sequence[Sequence[int]],
+) -> list[int]:
+    """Map explicit ``(episode_index, frame_index)`` keys to row positions.
+
+    This opt-in path gives small diagnostic datasets stable semantic identity
+    without assuming that Arrow fragments have a particular iteration order.
+    """
+    if not sample_episode_frames:
+        raise ValueError("sample_episode_frames must be a non-empty sequence")
+    if "from" not in episode_data_index or "to" not in episode_data_index:
+        raise ValueError("episode_data_index must contain 'from' and 'to'")
+
+    starts = episode_data_index["from"]
+    stops = episode_data_index["to"]
+    if len(starts) != len(stops):
+        raise ValueError("episode_data_index from/to lengths differ")
+
+    positions: list[int] = []
+    seen: set[tuple[int, int]] = set()
+    for item in sample_episode_frames:
+        if (
+            isinstance(item, (str, bytes))
+            or not isinstance(item, Sequence)
+            or len(item) != 2
+        ):
+            raise ValueError(
+                "each sample_episode_frames entry must be [episode_index, frame_index]"
+            )
+        episode_index, frame_index = item
+        if (
+            isinstance(episode_index, bool)
+            or isinstance(frame_index, bool)
+            or not isinstance(episode_index, int)
+            or not isinstance(frame_index, int)
+        ):
+            raise ValueError("sample episode/frame indices must be integers")
+        key = (episode_index, frame_index)
+        if key in seen:
+            raise ValueError(f"duplicate sample episode/frame key: {key}")
+        seen.add(key)
+        if not 0 <= episode_index < len(starts):
+            raise ValueError(f"sample episode index is out of range: {episode_index}")
+        start = int(starts[episode_index])
+        stop = int(stops[episode_index])
+        episode_length = stop - start
+        if not 0 <= frame_index < episode_length:
+            raise ValueError(f"sample frame index is out of range: {key}")
+        positions.append(start + frame_index)
+    return positions
+
+
 class ValueDataset(Dataset):
     """Flat dataset for value model SFT."""
 
@@ -207,6 +260,7 @@ class ValueDataset(Dataset):
         max_samples: Optional[int] = None,
         tag: Optional[str] = None,
         episode_percentage: Optional[float] = None,
+        sample_episode_frames: Optional[Sequence[Sequence[int]]] = None,
         shuffle_episodes: bool = False,
         episode_seed: int = 42,
         **kwargs,
@@ -257,7 +311,20 @@ class ValueDataset(Dataset):
             )
 
         self._indices = None
-        if episode_percentage is not None and episode_percentage < 100:
+        if sample_episode_frames is not None:
+            if episode_percentage is not None:
+                raise ValueError(
+                    "sample_episode_frames and episode_percentage are mutually exclusive"
+                )
+            if max_samples is not None:
+                raise ValueError(
+                    "sample_episode_frames and max_samples are mutually exclusive"
+                )
+            self._indices = resolve_sample_episode_frames(
+                self._base.episode_data_index,
+                sample_episode_frames,
+            )
+        elif episode_percentage is not None and episode_percentage < 100:
             if episode_percentage <= 0:
                 raise ValueError(
                     f"episode_percentage must be > 0, got {episode_percentage}"
@@ -296,7 +363,7 @@ class ValueDataset(Dataset):
             else None
         )
 
-        n = len(self._indices) if self._indices else len(self._base)
+        n = len(self._indices) if self._indices is not None else len(self._base)
         logger.info(f"ValueDataset: {dataset_path}, {min(n, max_samples or n)} samples")
 
     @staticmethod
@@ -332,11 +399,11 @@ class ValueDataset(Dataset):
         return _openpi_transforms.compose(transforms_list)
 
     def __len__(self) -> int:
-        n = len(self._indices) if self._indices else len(self._base)
+        n = len(self._indices) if self._indices is not None else len(self._base)
         return min(n, self.max_samples) if self.max_samples else n
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        real_idx = self._indices[idx] if self._indices else idx
+        real_idx = self._indices[idx] if self._indices is not None else idx
         sample = self._base[real_idx]
 
         ep = int(sample.get("episode_index", -1))

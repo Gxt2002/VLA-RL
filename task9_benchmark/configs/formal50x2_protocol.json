@@ -1,0 +1,37 @@
+{
+  "schema": "task9_goal9_unified_protocol_v1",
+  "task_id": 9,
+  "instruction": "put the wine bottle on the rack",
+  "unique_reset_states": 50,
+  "policy_repeats": 2,
+  "episode_count_per_policy": 100,
+  "reset_seed": 910050,
+  "policy_noise_seeds": [
+    20261001,
+    20261002
+  ],
+  "ordered_reset_state_ids": true,
+  "max_episode_steps": 320,
+  "action_chunks": 5,
+  "denoise_steps": 5,
+  "noise_method": "flow_sde",
+  "noise_level": 0.3,
+  "stable_success_window": 25,
+  "primary_metric": "stable_success",
+  "diagnostic_metrics": [
+    "success_once",
+    "final_success",
+    "lost_after_success",
+    "restricted_completion_steps"
+  ],
+  "screen_protocol": {
+    "purpose": "checkpoint_selection_only",
+    "unique_reset_states": 20,
+    "policy_repeats": 1,
+    "reset_seed": 910020,
+    "policy_noise_seeds": [
+      20260901
+    ],
+    "must_not_be_reported_as_final_test": true
+  }
+}

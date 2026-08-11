@@ -1,0 +1,70 @@
+defaults:
+  - env/libero_goal@env.eval
+  - model/pi0_5@rollout.model
+  - override hydra/job_logging: stdout
+  - _self_
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    env,rollout: all
+
+runner:
+  task_type: embodied_eval
+  logger:
+    log_path: ${oc.env:TASK9_EVAL_DIR}
+    project_name: rlinf-goal9-k5
+    experiment_name: task9_pi05_k5_eval
+    logger_backends: [tensorboard]
+  max_epochs: 1
+  max_steps: -1
+  only_eval: true
+  val_check_interval: -1
+  save_interval: -1
+  resume_dir: null
+  ckpt_path: null
+
+env:
+  group_name: EnvGroup
+  eval:
+    task_id_filter: [9]
+    rollout_epoch: 1
+    total_num_envs: 20
+    auto_reset: true
+    ignore_terminations: true
+    max_episode_steps: 320
+    max_steps_per_rollout_epoch: 320
+    group_size: 1
+    use_fixed_reset_state_ids: true
+    use_ordered_reset_state_ids: false
+    is_eval: true
+    video_cfg:
+      save_video: true
+      info_on_video: true
+      video_base_dir: ${runner.logger.log_path}/video/eval
+
+rollout:
+  group_name: RolloutGroup
+  generation_backend: huggingface
+  recompute_logprobs: false
+  unnorm_key: libero_10
+  enable_offload: false
+  pipeline_stage_num: 1
+  model:
+    model_path: ${oc.env:TASK9_SFT_PATH}
+    model_type: openpi
+    num_action_chunks: 5
+    num_steps: 5
+    # PPO checkpoints include critic parameters. Keep the training-time model
+    # structure for strict loading; evaluation only requests sampled actions.
+    add_value_head: true
+    openpi:
+      noise_level: 0.3
+      value_after_vlm: true

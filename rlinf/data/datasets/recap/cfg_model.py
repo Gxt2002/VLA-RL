@@ -31,6 +31,123 @@ from .common import BaseDataLoaderImpl, ReCapMixtureDataset
 logger = logging.getLogger(__name__)
 
 
+class CompleteActionChunkDataset:
+    """Keep only anchors whose full action chunk stays inside one episode.
+
+    The wrapper keeps an explicit mapping from its local indices to the source
+    dataset indices. It should therefore wrap ``AdvantagePreservingDataset``
+    rather than one of its inputs: advantage labels are restored using the
+    original LeRobot row index before this wrapper filters any anchors.
+
+    Args:
+        dataset: Dataset indexed in the same row space as
+            ``episode_data_index``.
+        episode_data_index: Mapping containing per-episode ``from`` and ``to``
+            arrays. Each interval is interpreted as ``[from, to)``.
+        action_horizon: Number of consecutive actions required by one sample.
+    """
+
+    def __init__(
+        self,
+        dataset: Any,
+        episode_data_index: Any,
+        action_horizon: int,
+    ):
+        if action_horizon <= 0:
+            raise ValueError(f"action_horizon must be positive, got {action_horizon}")
+
+        try:
+            episode_starts = episode_data_index["from"]
+            episode_stops = episode_data_index["to"]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(
+                "episode_data_index must contain 'from' and 'to' arrays"
+            ) from exc
+
+        if len(episode_starts) != len(episode_stops):
+            raise ValueError(
+                "episode_data_index 'from' and 'to' arrays must have equal length"
+            )
+
+        dataset_length = len(dataset)
+        source_indices = []
+        previous_stop = 0
+        for episode_index, (raw_start, raw_stop) in enumerate(
+            zip(episode_starts, episode_stops, strict=True)
+        ):
+            start = int(raw_start)
+            stop = int(raw_stop)
+
+            # LeRobot uses negative sentinels for episodes omitted by an
+            # ``episodes=...`` selection (see FSDPCfgWorker's index fix-up).
+            if start < 0 and stop < 0:
+                continue
+            if start < 0 or stop < 0:
+                raise ValueError(
+                    "episode_data_index contains a partially invalid interval "
+                    f"for episode {episode_index}: [{start}, {stop})"
+                )
+            if start > stop:
+                raise ValueError(
+                    f"episode {episode_index} has invalid interval [{start}, {stop})"
+                )
+            if start < previous_stop:
+                raise ValueError(
+                    "episode_data_index intervals must be sorted and non-overlapping"
+                )
+            if stop > dataset_length:
+                raise ValueError(
+                    f"episode {episode_index} ends at {stop}, but dataset length is "
+                    f"{dataset_length}"
+                )
+
+            # range's exclusive upper bound encodes anchor + horizon <= stop.
+            source_indices.extend(range(start, stop - action_horizon + 1))
+            previous_stop = stop
+
+        self._dataset = dataset
+        self._source_indices = tuple(source_indices)
+
+    @property
+    def source_indices(self) -> tuple[int, ...]:
+        """Return local-to-source index mapping used by this wrapper."""
+        return self._source_indices
+
+    def __len__(self) -> int:
+        return len(self._source_indices)
+
+    def __getitem__(self, idx: int) -> Any:
+        return self._dataset[self._source_indices[idx]]
+
+
+def maybe_filter_incomplete_action_chunks(
+    dataset: Any,
+    episode_data_index: Any,
+    action_horizon: int,
+    *,
+    enabled: bool = False,
+) -> Any:
+    """Optionally remove anchors with episode-tail-padded action chunks.
+
+    Args:
+        dataset: Dataset to return or wrap.
+        episode_data_index: Per-episode ``[from, to)`` boundaries.
+        action_horizon: Number of actions required by a complete chunk.
+        enabled: Whether to apply filtering. Defaults to ``False`` so existing
+            CFG datasets remain unchanged unless explicitly opted in.
+
+    Returns:
+        The original dataset when disabled, otherwise a filtered wrapper.
+    """
+    if not enabled:
+        return dataset
+    return CompleteActionChunkDataset(
+        dataset=dataset,
+        episode_data_index=episode_data_index,
+        action_horizon=action_horizon,
+    )
+
+
 class AdvantagePreservingDataset:
     """Wrapper to preserve advantage through the OpenPI transform pipeline."""
 

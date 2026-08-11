@@ -12,9 +12,51 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+from pathlib import Path
 
 import torch
 from omegaconf import DictConfig
+
+
+def _resolve_norm_stats_dir(
+    checkpoint_dir: str,
+    configured_path: object,
+    asset_id: str,
+) -> str:
+    """Resolve an explicit normalization-statistics directory.
+
+    An empty override preserves the existing behavior of loading statistics
+    from the model checkpoint directory.
+    """
+    if configured_path is None or not str(configured_path).strip():
+        return checkpoint_dir
+
+    raw_path = str(configured_path)
+    try:
+        stats_dir = Path(raw_path).expanduser().resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            "Configured cfg.openpi.norm_stats_path directory does not exist: "
+            f"{raw_path}"
+        ) from exc
+    if not stats_dir.is_dir():
+        raise NotADirectoryError(
+            f"Configured cfg.openpi.norm_stats_path must be a directory: {stats_dir}"
+        )
+
+    expected_file = stats_dir / asset_id / "norm_stats.json"
+    try:
+        norm_stats_file = expected_file.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            "Configured cfg.openpi.norm_stats_path does not contain norm stats "
+            f"for asset_id={asset_id!r}. Expected file: {expected_file}"
+        ) from exc
+    if not norm_stats_file.is_file():
+        raise FileNotFoundError(
+            f"Configured norm stats path is not a regular file: {norm_stats_file}"
+        )
+    return str(stats_dir)
 
 
 def get_model(cfg: DictConfig, torch_dtype=None):
@@ -36,8 +78,11 @@ def get_model(cfg: DictConfig, torch_dtype=None):
     actor_model_config = actor_train_config.model
     actor_model_config = OpenPi0Config(**actor_model_config.__dict__)
     override_config_kwargs = cfg.openpi
+    norm_stats_path = getattr(cfg.openpi, "norm_stats_path", "")
     if override_config_kwargs is not None:
         for key, val in override_config_kwargs.items():
+            if key == "norm_stats_path":
+                continue
             actor_model_config.__dict__[key] = val
     checkpoint_dir = download.maybe_download(str(cfg.model_path))
 
@@ -46,6 +91,17 @@ def get_model(cfg: DictConfig, torch_dtype=None):
     )
     actor_full_weights_path = os.path.join(
         checkpoint_dir, "actor", "model_state_dict", "full_weights.pt"
+    )
+
+    data_config = actor_train_config.data.create(
+        actor_train_config.assets_dirs, actor_model_config
+    )
+    if data_config.asset_id is None:
+        raise ValueError("Asset id is required to load norm stats.")
+    norm_stats_dir = _resolve_norm_stats_dir(
+        checkpoint_dir,
+        norm_stats_path,
+        data_config.asset_id,
     )
 
     model: OpenPi0ForCFGActionPrediction = OpenPi0ForCFGActionPrediction(
@@ -68,12 +124,7 @@ def get_model(cfg: DictConfig, torch_dtype=None):
             safetensors.torch.load_model(model, weight_path, strict=False)
 
     model.paligemma_with_expert.to_bfloat16_for_selected_params("bfloat16")
-    data_config = actor_train_config.data.create(
-        actor_train_config.assets_dirs, actor_model_config
-    )
-    if data_config.asset_id is None:
-        raise ValueError("Asset id is required to load norm stats.")
-    norm_stats = _checkpoints.load_norm_stats(checkpoint_dir, data_config.asset_id)
+    norm_stats = _checkpoints.load_norm_stats(norm_stats_dir, data_config.asset_id)
 
     repack_transforms = transforms.Group()
     default_prompt = None

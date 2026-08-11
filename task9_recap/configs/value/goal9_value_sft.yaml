@@ -1,0 +1,144 @@
+# Frozen Goal-9 ValueNet training preset.
+# Launch only through task9_recap/scripts/train_value_goal9.sh so the read-only
+# preflight, offline-model policy, run manifest, and resume checks are applied.
+
+defaults:
+  - model/value@actor.model
+  - training_backend/fsdp@actor.fsdp_config
+  - _self_
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:REPO_PATH}/examples/sft/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor,env,rollout:
+      node_group: value_cache
+      placement: all
+  # Runtime env is attached to each worker. Large Hugging Face caches stay on
+  # NAS, while PyTorch multiprocessing sockets use a short local TMPDIR.
+  node_groups:
+    - label: value_cache
+      node_ranks: all
+      env_configs:
+        - node_ranks: all
+          env_vars:
+            - HF_HOME: ${oc.env:TASK9_RECAP_VALUE_CACHE_DIR}/huggingface
+            - HF_DATASETS_CACHE: ${oc.env:TASK9_RECAP_VALUE_CACHE_DIR}/huggingface/datasets
+            - TMPDIR: ${oc.env:TASK9_RECAP_VALUE_IPC_TMPDIR}
+
+runner:
+  task_type: sft
+  logger:
+    log_path: ${oc.env:TASK9_RECAP_VALUE_RUN_DIR}
+    project_name: rlinf-goal9-recap
+    experiment_name: goal9_value_sft
+    logger_backends: [tensorboard]
+
+  # value_train has 96,000 frames. At global batch 64 this is exactly
+  # 1,500 optimizer updates/epoch and 7,500 updates for five epochs.
+  max_epochs: 5
+  max_steps: 7500
+  val_check_interval: 1500
+  save_interval: 1500
+  resume_dir: null
+
+data:
+  tag: goal9_sft_r1
+
+  # Training and model selection are intentionally episode-disjoint.
+  train_data_paths:
+    - dataset_path: ${oc.env:REPO_PATH}/task9_recap/data/goal9_sft_r1/value_train
+      type: rollout
+      weight: 1.0
+      robot_type: libero
+      model_type: pi05
+
+  eval_data_paths:
+    - name: goal9_value_val
+      dataset_path: ${oc.env:REPO_PATH}/task9_recap/data/goal9_sft_r1/value_val
+      max_samples: null
+      robot_type: libero
+      model_type: pi05
+
+  train_num_workers: 2
+  eval_num_workers: 1
+  prefetch_factor: 2
+  persistent_workers: true
+  pin_memory: true
+  do_augment: true
+
+  gamma: 1.0
+  action_horizon: 5
+  normalize_to_minus_one_zero: true
+  include_next_obs: false
+  action_dim: 7
+  robot_type: libero
+  model_type: pi05
+  balance_weights: true
+  seed: 20260807
+
+algorithm:
+  adv_type: gae
+
+actor:
+  group_name: ActorGroup
+  training_backend: fsdp
+  micro_batch_size: 4
+  global_batch_size: 64
+  seed: 20260807
+  enable_offload: false
+
+  model:
+    precision: bf16
+    siglip_path: ${oc.env:REPO_PATH}/task9_recap/artifacts/pretrained/siglip2-so400m-patch14-224
+    gemma3_path: ${oc.env:REPO_PATH}/task9_recap/artifacts/pretrained/gemma-3-270m
+    tokenizer_path: ${oc.env:REPO_PATH}/task9_recap/artifacts/pretrained/gemma-3-270m
+    critic_expert_variant: gemma_1m
+    num_bins: 201
+    v_min: -1.0
+    v_max: 0.0
+    value_dropout: 0.0
+    freeze_vision_encoder: true
+    # r1: train Gemma3 + fresh projection/expert/head. This freeze policy must
+    # pass a small overfit smoke before the full five-epoch run.
+    freeze_vlm: false
+    stop_gradient_to_vlm: false
+    action_dim: 7
+    action_horizon: 5
+    max_token_len: 200
+
+  optim:
+    lr: 5.0e-5
+    value_lr: 1.0e-4
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-8
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    lr_scheduler: constant
+    lr_warmup_steps: 375
+    total_training_steps: 7500
+
+  fsdp_config:
+    strategy: fsdp
+    sharding_strategy: full_shard
+    use_orig_params: true
+    gradient_checkpointing: false
+    cpu_offload: false
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}
+
+reward:
+  use_reward_model: false
+
+critic:
+  use_critic_model: false

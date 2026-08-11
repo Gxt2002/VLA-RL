@@ -1,0 +1,27 @@
+# Generated datasets and manifests
+data/
+
+# Training/evaluation outputs
+runs/
+artifacts/
+cache/
+results/
+checkpoints/
+
+# Local logs and temporary files
+*.log
+*.pid
+*.tmp
+*.partial
+*.pickle
+*.pkl
+
+# Python/tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# TensorBoard and profiler artifacts
+events.out.tfevents.*
+profile/

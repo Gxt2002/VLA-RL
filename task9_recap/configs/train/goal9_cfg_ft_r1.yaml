@@ -1,0 +1,123 @@
+# Formal Goal-9 advantage-conditioned CFG policy fine-tuning.
+# The task-local launcher runs a strict preflight before this config reaches Ray.
+defaults:
+  - model/pi0_5@actor.model
+  - training_backend/fsdp@actor.fsdp_config
+  - _self_
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:REPO_PATH}/examples/sft/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor: all
+
+runner:
+  task_type: sft
+  logger:
+    log_path: ${oc.env:TASK9_RECAP_CFG_RUN_DIR}
+    project_name: rlinf-goal9-recap
+    experiment_name: train
+    logger_backends: [tensorboard]
+  # After removing the last nine invalid action-window anchors per episode:
+  # 400 * 311 = 124400 rows; floor(124400 / 64) = 1943 updates/epoch.
+  max_epochs: 5
+  max_steps: 9715
+  val_check_interval: -1
+  save_interval: 1943
+  resume_dir: null
+
+data:
+  num_workers: 8
+  advantage_tag: goal9_sft_r1
+  drop_incomplete_action_chunks: true
+  balance_dataset_weights: true
+  seed: 42
+  # All labels are frozen before policy training. ``holdout`` participates in
+  # the final policy fit but is never read for checkpoint selection.
+  train_data_paths:
+    - dataset_path: ${oc.env:TASK9_RECAP_DATA_ROOT}/value_train
+      type: rollout
+      weight: 1.0
+    - dataset_path: ${oc.env:TASK9_RECAP_DATA_ROOT}/value_val
+      type: rollout
+      weight: 1.0
+    - dataset_path: ${oc.env:TASK9_RECAP_DATA_ROOT}/holdout
+      type: rollout
+      weight: 1.0
+
+algorithm:
+  adv_type: gae
+
+actor:
+  group_name: ActorGroup
+  training_backend: fsdp
+  micro_batch_size: 2
+  global_batch_size: 64
+  seed: 42
+  enable_offload: false
+
+  model:
+    precision: null
+    model_path: ${oc.env:TASK9_RECAP_SFT_PATH}
+    model_type: cfg_model
+    # pi0.5 is trained on its native ten-action horizon. Evaluation executes
+    # five chunks per policy query, independently of this training horizon.
+    num_action_chunks: 10
+    action_dim: 7
+    num_steps: 5
+    use_proprio: true
+    add_value_head: false
+    is_lora: false
+    openpi:
+      config_name: pi05_libero
+      # Normalization must stay tied to the original LIBERO SFT checkpoint,
+      # including after the actor model_path becomes an RLinf checkpoint.
+      norm_stats_path: ${oc.env:TASK9_RECAP_SFT_PATH}
+      num_images_in_input: 2
+      action_chunk: ${actor.model.num_action_chunks}
+      action_env_dim: ${actor.model.action_dim}
+      num_steps: ${actor.model.num_steps}
+      noise_method: flow_sde
+      noise_level: 0.3
+      train_expert_only: false
+      add_value_head: false
+      value_after_vlm: false
+      cfgrl_guidance_scale: 1.0
+      unconditional_prob: 0.3
+      guidance_type: positive
+      positive_only_conditional: false
+
+  optim:
+    lr: 1.0e-5
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-8
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    lr_scheduler: cosine
+    lr_warmup_steps: 500
+    total_training_steps: 9715
+    min_lr: 0.0
+
+  fsdp_config:
+    strategy: fsdp
+    sharding_strategy: full_shard
+    use_orig_params: false
+    gradient_checkpointing: true
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}
+
+reward:
+  use_reward_model: false
+
+critic:
+  use_critic_model: false

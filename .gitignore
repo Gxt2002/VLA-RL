@@ -21,3 +21,30 @@ rlinf/envs/maniskill/assets
 PKG-INFO
 *.egg-info/
 .claude/settings.json
+# Local experiment assets. Source, configs, launchers, and tests are tracked;
+# datasets, weights, checkpoints, caches, and generated reports stay on NAS.
+/checkpoints/
+/task3_ft/
+/my_exp_v1.md
+/task9_ft/runs/
+/task9_recap/data/
+/task9_recap/runs/
+/task9_recap/artifacts/
+/task9_recap/cache/
+/task9_benchmark/runs/
+*.orig
+*.pickle
+*.pkl
+*.parquet
+*.safetensors
+*.distcp
+*.pt
+events.out.tfevents.*
+videos/
+*.mp4
+*.avi
+*.mkv
+/task9_ft/*.md
+/task9_recap/*.md
+/task9_recap/docs/
+/task9_benchmark/*.md

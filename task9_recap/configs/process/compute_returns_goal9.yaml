@@ -1,0 +1,30 @@
+# Goal-9 rollout returns. Every split is explicitly marked as rollout so that
+# failed episodes retain the frozen -320 terminal penalty.
+data:
+  data_root: ${oc.env:REPO_PATH}/task9_recap/data/goal9_sft_r1
+  train_data_paths:
+    - dataset_path: ${data.data_root}/value_train
+      type: rollout
+      gamma: 1.0
+      failure_reward: -320.0
+    - dataset_path: ${data.data_root}/value_val
+      type: rollout
+      gamma: 1.0
+      failure_reward: -320.0
+    - dataset_path: ${data.data_root}/holdout
+      type: rollout
+      gamma: 1.0
+      failure_reward: -320.0
+
+  dataset_type: rollout
+  gamma: 1.0
+  failure_reward: -320.0
+  tag: goal9_sft_r1
+  num_workers: 8
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false

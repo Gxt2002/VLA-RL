@@ -1,0 +1,171 @@
+# Isolated Goal-9 ValueNet overfit smoke preset.
+#
+# This is deliberately separate from goal9_value_sft.yaml. It repeatedly fits
+# sixteen frozen episode/frame keys from value_train, never reads value_val or
+# holdout, and writes only below TASK9_RECAP_VALUE_SMOKE_RUN_DIR.
+
+defaults:
+  - model/value@actor.model
+  - training_backend/fsdp@actor.fsdp_config
+  - _self_
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:REPO_PATH}/examples/sft/config/
+
+cluster:
+  num_nodes: 1
+  # One actor process keeps the subset/global-batch arithmetic invariant on
+  # machines whose attached Ray cluster exposes more than one GPU.
+  component_placement:
+    actor,env,rollout:
+      node_group: value_cache
+      placement: 0
+  # Inject NAS-backed Hugging Face caches and a short multiprocessing TMPDIR
+  # independently of the attach-only Ray cluster's startup environment.
+  node_groups:
+    - label: value_cache
+      node_ranks: all
+      env_configs:
+        - node_ranks: all
+          env_vars:
+            - HF_HOME: ${oc.env:TASK9_RECAP_VALUE_CACHE_DIR}/huggingface
+            - HF_DATASETS_CACHE: ${oc.env:TASK9_RECAP_VALUE_CACHE_DIR}/huggingface/datasets
+            - TMPDIR: ${oc.env:TASK9_RECAP_VALUE_IPC_TMPDIR}
+
+runner:
+  task_type: sft
+  logger:
+    log_path: ${oc.env:TASK9_RECAP_VALUE_SMOKE_RUN_DIR}
+    project_name: rlinf-goal9-recap-smoke
+    experiment_name: goal9_value_overfit_smoke
+    logger_backends: [tensorboard]
+
+  # 16 frames / global batch 8 = 2 updates per subset pass. Sixty-four
+  # updates therefore make 32 short passes over the same fixed subset (<1% of
+  # the formal 7,500-update budget). Only the final step is checkpointed.
+  max_epochs: -1
+  max_steps: 64
+  val_check_interval: 8
+  save_interval: 64
+  resume_dir: null
+
+data:
+  tag: goal9_sft_r1
+
+  # Four frozen episodes (two failure, two success) each contribute early,
+  # mid, and terminal frames. Both loaders use these exact value_train keys;
+  # this is an overfit/wiring test, not a model-selection evaluation.
+  train_data_paths:
+    - dataset_path: ${oc.env:REPO_PATH}/task9_recap/data/goal9_sft_r1/value_train
+      type: rollout
+      weight: 1.0
+      robot_type: libero
+      model_type: pi05
+      sample_episode_frames: &smoke_sample_keys
+        - [0, 0]
+        - [0, 80]
+        - [0, 160]
+        - [0, 319]
+        - [1, 0]
+        - [1, 80]
+        - [1, 160]
+        - [1, 319]
+        - [3, 0]
+        - [3, 80]
+        - [3, 160]
+        - [3, 319]
+        - [4, 0]
+        - [4, 80]
+        - [4, 160]
+        - [4, 319]
+
+  eval_data_paths:
+    - name: goal9_value_smoke_train_subset
+      dataset_path: ${oc.env:REPO_PATH}/task9_recap/data/goal9_sft_r1/value_train
+      sample_episode_frames: *smoke_sample_keys
+      robot_type: libero
+      model_type: pi05
+
+
+  # Worker subprocesses and pinned buffers add no value for sixteen frames and
+  # make the smoke harder to diagnose or reproduce.
+  train_num_workers: 0
+  eval_num_workers: 0
+  prefetch_factor: null
+  persistent_workers: false
+  pin_memory: false
+  do_augment: false
+
+  gamma: 1.0
+  action_horizon: 5
+  normalize_to_minus_one_zero: true
+  include_next_obs: false
+  action_dim: 7
+  robot_type: libero
+  model_type: pi05
+  balance_weights: false
+  seed: 20260807
+
+algorithm:
+  adv_type: gae
+
+actor:
+  group_name: ValueSmokeActorGroup
+  training_backend: fsdp
+  micro_batch_size: 2
+  global_batch_size: 8
+  seed: 20260807
+  enable_offload: false
+
+  model:
+    precision: bf16
+    siglip_path: ${oc.env:REPO_PATH}/task9_recap/artifacts/pretrained/siglip2-so400m-patch14-224
+    gemma3_path: ${oc.env:REPO_PATH}/task9_recap/artifacts/pretrained/gemma-3-270m
+    tokenizer_path: ${oc.env:REPO_PATH}/task9_recap/artifacts/pretrained/gemma-3-270m
+    critic_expert_variant: gemma_1m
+    num_bins: 201
+    v_min: -1.0
+    v_max: 0.0
+    value_dropout: 0.0
+    freeze_vision_encoder: true
+    freeze_vlm: false
+    stop_gradient_to_vlm: false
+    action_dim: 7
+    action_horizon: 5
+    max_token_len: 200
+
+  optim:
+    # Keep the formal learning rates and freeze policy. Warmup is disabled only
+    # for this 64-step diagnostic so the short run exercises actual updates.
+    lr: 5.0e-5
+    value_lr: 1.0e-4
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-8
+    weight_decay: 1.0e-10
+    clip_grad: 1.0
+    lr_scheduler: constant
+    lr_warmup_steps: 0
+    total_training_steps: 64
+
+  fsdp_config:
+    strategy: fsdp
+    sharding_strategy: full_shard
+    use_orig_params: true
+    gradient_checkpointing: false
+    cpu_offload: false
+    mixed_precision:
+      param_dtype: ${actor.model.precision}
+      reduce_dtype: ${actor.model.precision}
+      buffer_dtype: ${actor.model.precision}
+
+reward:
+  use_reward_model: false
+
+critic:
+  use_critic_model: false

@@ -34,6 +34,7 @@ from rlinf.data.datasets.recap.cfg_model import (
     CFGDataLoaderImpl,
     CfgMixtureDataset,
     TokenizePromptWithGuidance,
+    maybe_filter_incomplete_action_chunks,
 )
 from rlinf.data.datasets.recap.utils import (
     cast_image_features,
@@ -144,6 +145,9 @@ class FSDPCfgWorker(FSDPSftWorker):
         data_cfg = self.cfg.get("data", {})
         openpi_cfg = self.cfg.actor.model.openpi
         advantage_tag = data_cfg.get("advantage_tag", None)
+        drop_incomplete_action_chunks = data_cfg.get(
+            "drop_incomplete_action_chunks", False
+        )
 
         datasets_config = data_cfg.get("train_data_paths", [])
         if not datasets_config:
@@ -191,6 +195,8 @@ class FSDPCfgWorker(FSDPSftWorker):
             if episodes is not None:
                 self._fix_episode_data_index(base_dataset, episodes)
 
+            episode_data_index = base_dataset.episode_data_index
+
             if data_config.prompt_from_task:
                 base_dataset = openpi_data_loader.TransformedDataset(
                     base_dataset,
@@ -228,13 +234,26 @@ class FSDPCfgWorker(FSDPSftWorker):
                 transformed_dataset=transformed_dataset,
                 advantages_lookup=advantages_lookup,
             )
+            unfiltered_samples = len(final_dataset)
+            final_dataset = maybe_filter_incomplete_action_chunks(
+                dataset=final_dataset,
+                episode_data_index=episode_data_index,
+                action_horizon=config.model.action_horizon,
+                enabled=drop_incomplete_action_chunks,
+            )
 
             datasets_with_weights.append((final_dataset, weight))
 
             if self._rank == 0:
+                filter_summary = ""
+                if drop_incomplete_action_chunks:
+                    filter_summary = (
+                        f", removed {unfiltered_samples - len(final_dataset)} "
+                        "incomplete action chunks"
+                    )
                 self.log_info(
                     f"Loaded dataset: {data_path} "
-                    f"({len(final_dataset)} samples, weight={weight})"
+                    f"({len(final_dataset)} samples, weight={weight}{filter_summary})"
                 )
 
         combined_dataset = CfgMixtureDataset(

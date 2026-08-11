@@ -662,7 +662,21 @@ def compute_advantages_for_dataset(
     flush_every_samples = max(1, flush_interval * batch_size)
     import tempfile
 
-    temp_dir = Path(tempfile.mkdtemp(prefix=f"adv_rank{rank}_"))
+    work_tmpdir = cfg.advantage.get("work_tmpdir", None)
+    if work_tmpdir is None:
+        temp_dir = Path(tempfile.mkdtemp(prefix=f"adv_rank{rank}_"))
+    else:
+        resolved_work_tmpdir = Path(str(work_tmpdir)).expanduser().resolve()
+        if not resolved_work_tmpdir.is_dir():
+            raise FileNotFoundError(
+                f"Advantage work temp directory is missing: {resolved_work_tmpdir}"
+            )
+        temp_dir = Path(
+            tempfile.mkdtemp(
+                prefix=f"adv_rank{rank}_",
+                dir=resolved_work_tmpdir,
+            )
+        )
     temp_files = []
     flushed_sample_count = 0
 
@@ -670,6 +684,7 @@ def compute_advantages_for_dataset(
         logger.info(
             f"  Memory management: flush to disk every ~{flush_every_samples} samples"
         )
+        logger.info(f"  Temporary parquet directory: {temp_dir}")
 
     def flush_results_to_disk():
         """Flush current results to a temporary parquet file and clear memory."""

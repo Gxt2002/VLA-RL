@@ -1,0 +1,100 @@
+defaults:
+  - env/libero_goal@env.eval
+  - model/pi0_5@rollout.model
+  - override hydra/job_logging: stdout
+  - _self_
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    env,rollout: all
+
+runner:
+  task_type: embodied_eval
+  logger:
+    log_path: ${oc.env:TASK9_RECAP_COLLECT_DIR}
+    project_name: rlinf-goal9-recap
+    experiment_name: goal9_sft_autonomous_collect
+    logger_backends: [tensorboard]
+  max_epochs: 1
+  max_steps: -1
+  only_eval: true
+  val_check_interval: -1
+  save_interval: -1
+  resume_dir: null
+  # Collection always uses the frozen SFT model_path below. A PPO checkpoint is
+  # deliberately not accepted in the first autonomous-data phase.
+  ckpt_path: null
+
+env:
+  group_name: EnvGroup
+  eval:
+    task_id_filter: [9]
+    # The official Goal-9 benchmark contains 50 ordered initial states. The
+    # launcher overrides this for smoke/pilot. A main collection starts eight
+    # separate one-epoch jobs rather than exhausting/reusing one eval pool.
+    total_num_envs: 50
+    rollout_epoch: 1
+    # Every subprocess owns one complete ordered-state pass. Disabling auto
+    # reset keeps each env attached to its assigned official state until step320.
+    auto_reset: false
+    # Preserve the instantaneous LIBERO success predicate in
+    # info["episode"]["success_at_end"] and continue to the 320-step horizon.
+    ignore_terminations: true
+    max_episode_steps: 320
+    max_steps_per_rollout_epoch: 320
+    group_size: 1
+    seed: 0
+    use_fixed_reset_state_ids: true
+    use_ordered_reset_state_ids: true
+    is_eval: true
+    video_cfg:
+      save_video: false
+      info_on_video: false
+      video_base_dir: ${runner.logger.log_path}/video
+    data_collection:
+      enabled: true
+      save_dir: ${runner.logger.log_path}/dataset/raw
+      # Pickle retains every low-level info dict, which is required to derive
+      # stable success. The generic LeRobot export drops this signal.
+      export_format: pickle
+      only_success: false
+      finalize_interval: 0
+
+rollout:
+  group_name: RolloutGroup
+  # The task-local entrypoint seeds Python/NumPy/Torch with seed + worker rank
+  # before model initialization. The launcher changes this for each repeat.
+  seed: 20260807
+  generation_backend: huggingface
+  recompute_logprobs: false
+  unnorm_key: libero_10
+  enable_offload: false
+  pipeline_stage_num: 1
+  model:
+    model_path: ${oc.env:TASK9_RECAP_SFT_PATH}
+    model_type: openpi
+    precision: null
+    num_action_chunks: 5
+    action_dim: 7
+    num_steps: 5
+    use_proprio: true
+    add_value_head: false
+    openpi:
+      config_name: pi05_libero
+      num_images_in_input: 2
+      action_chunk: ${..num_action_chunks}
+      action_env_dim: ${..action_dim}
+      num_steps: ${..num_steps}
+      noise_method: flow_sde
+      noise_level: 0.3
+      train_expert_only: true
+      add_value_head: false
+      value_after_vlm: false

@@ -108,6 +108,21 @@ class FSDPValueSftWorker(FSDPModelManager, Worker):
         targets = target_values.detach().float().view(-1).cpu().numpy()
         return {"value_spearman": cls._compute_spearman(preds, targets)}
 
+    @staticmethod
+    def _compute_expected_value_mae(
+        predicted_values: torch.Tensor,
+        target_values: torch.Tensor,
+    ) -> dict[str, float]:
+        """Compute MAE from the categorical distribution's expected value.
+
+        ``result.mae`` is the distance between the argmax bin and the nearest
+        target bin. This separate metric measures the actual scalar value used
+        by downstream ValueNet inference.
+        """
+        predicted = predicted_values.detach().float().view(-1)
+        target = target_values.detach().float().view(-1)
+        return {"expected_value_mae": (predicted - target).abs().mean().item()}
+
     @classmethod
     def _compute_value_spearman_from_arrays(
         cls,
@@ -325,6 +340,7 @@ class FSDPValueSftWorker(FSDPModelManager, Worker):
                 "split": "train",
                 "default_prompt": entry.get("default_prompt", None),
                 "max_samples": entry.get("max_samples", None),
+                "sample_episode_frames": entry.get("sample_episode_frames", None),
                 "episode_percentage": entry.get("episode_percentage", None),
                 "shuffle_episodes": entry.get("shuffle_episodes", False),
                 "episode_seed": entry.get("episode_seed", 42),
@@ -419,6 +435,7 @@ class FSDPValueSftWorker(FSDPModelManager, Worker):
                 action_dim=eval_entry.get("action_dim", shared["action_dim"]),
                 default_prompt=eval_entry.get("default_prompt", None),
                 max_samples=eval_max_samples,
+                sample_episode_frames=eval_entry.get("sample_episode_frames", None),
                 tag=data_cfg.get("tag", None),
             )
             eval_sampler = None
@@ -518,6 +535,12 @@ class FSDPValueSftWorker(FSDPModelManager, Worker):
                         else result.mae
                     )
                 if result.predicted_values is not None and target_values is not None:
+                    metrics.update(
+                        self._compute_expected_value_mae(
+                            result.predicted_values,
+                            target_values,
+                        )
+                    )
                     metrics.update(
                         self._compute_value_spearman(
                             result.predicted_values,
@@ -621,6 +644,12 @@ class FSDPValueSftWorker(FSDPModelManager, Worker):
                             result.predicted_values is not None
                             and target_values is not None
                         ):
+                            metrics.update(
+                                self._compute_expected_value_mae(
+                                    result.predicted_values,
+                                    target_values,
+                                )
+                            )
                             metrics.update(
                                 self._compute_value_spearman(
                                     result.predicted_values,
